@@ -1,0 +1,79 @@
+name: Test and publish
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    outputs:
+      upstream: ${{ steps.source.outputs.upstream }}
+      t3: ${{ steps.source.outputs.t3 }}
+      pele: ${{ steps.source.outputs.pele }}
+      lock: ${{ steps.source.outputs.lock }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: jdx/mise-action@v3
+        with:
+          install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg ripgrep python3-yaml
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 https://github.com/cursor/plugins plugins
+          upstream=$(git -C plugins rev-parse HEAD)
+          t3=$(gh api repos/pingdotgg/t3code/releases/latest --jq .tag_name)
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+          echo "t3=$t3" >> "$GITHUB_OUTPUT"
+          pele=$(grep -Eo 'pele@[0-9]+[.][0-9]+[.][0-9]+' plugins/pstack/skills/statechart/references/render.md | cut -d@ -f2)
+          ./resolve.sh "$upstream" "$t3" "$pele"
+          echo "pele=$pele" >> "$GITHUB_OUTPUT"
+          echo "lock=$(sha256sum bun.lock | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          gh api "repos/pingdotgg/t3code/git/trees/$t3?recursive=1" --jq '.tree[].path' > paths
+          grep -q '/ClaudeSkills.ts$' paths
+          grep -q 'provider-opencode/src/server/driver.ts$' paths
+          gh api "repos/pingdotgg/t3code/contents/packages/provider-core/src/server/orchestrationInstructions.ts?ref=$t3" --jq .content | base64 -d > tools
+          gh api "repos/pingdotgg/t3code/contents/packages/provider-core/src/server/runtimeInstructions.ts?ref=$t3" --jq .content | base64 -d >> tools
+          for tool in orchestrator_capabilities delegate_task watch_pull_request request_secret; do grep -q "$tool" tools; done
+      - run: /usr/bin/python3 test.py plugins
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - env:
+          PELE: ${{ needs.test.outputs.pele }}
+          LOCK: ${{ needs.test.outputs.lock }}
+          UPSTREAM: ${{ needs.test.outputs.upstream }}
+          T3: ${{ needs.test.outputs.t3 }}
+        run: |
+          ./resolve.sh "$UPSTREAM" "$T3" "$PELE"
+          echo "$LOCK  bun.lock" | sha256sum -c -
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git diff --quiet upstream.json package.json bun.lock || git commit -m "Track cursor/plugins $UPSTREAM and T3 $T3" upstream.json package.json bun.lock
+          git push --atomic origin HEAD:refs/heads/main HEAD:refs/heads/stable
