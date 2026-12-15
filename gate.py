@@ -13,6 +13,7 @@ from integrity import approved, fingerprint, inputs
 
 UPSTREAM = "https://github.com/cursor/plugins.git"
 REPO = "andrewesweet/pstack-t3"
+TICKET_LIFETIME = 7200
 
 
 def revision(value):
@@ -53,7 +54,7 @@ def ticket_valid(decision, adapter, actor, ticket):
     return (
         decision.status == "review"
         and actor == REPO.split("/")[0]
-        and 0 <= time.time() - issued <= 7200
+        and 0 <= time.time() - issued <= TICKET_LIFETIME
         and ticket == make_ticket(decision, adapter, issued)
     )
 
@@ -69,13 +70,17 @@ def prepare(source, target, t3, scan, ticket):
             raise ValueError("Pinned build does not match reviewed manifest")
     else:
         adapter = run("git", "rev-parse", "HEAD", cwd=HERE)
+        try:
+            check_source(source)
+        except (OSError, ValueError):
+            trees = run("git", "ls-tree", "HEAD", "pstack", "cursor-team-kit", cwd=source)
+            output(key=fingerprint([adapter, trees, t3]))
+            raise
+        output(key=fingerprint([adapter, fingerprint(inputs(source)), t3]))
         if adapter != run("git", "rev-parse", "origin/stable", cwd=HERE):
             raise ValueError("Release the adapter on its pinned inputs first")
         if published["lock"] != LOCK:
             raise ValueError("Stale baseline")
-        check_source(source)
-        key = fingerprint([adapter, fingerprint(inputs(source)), t3])
-        output(key=key)
         with TemporaryDirectory() as tmp:
             base = Path(tmp) / "published"
             checkout(base, LOCK["plugins"])

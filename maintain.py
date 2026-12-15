@@ -1,20 +1,20 @@
 import fcntl
 import json
 import os
-import subprocess
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from build import HERE
 from drift import compare
-from gate import REPO, UPSTREAM, checkout, make_ticket, revision
+from gate import REPO, TICKET_LIFETIME, UPSTREAM, checkout, make_ticket, revision
 from install import LOCK, check_source, run
 from integrity import approved, fingerprint, inputs
-from review import review
+from review import ReviewHold, review
 
 STATE = Path.home() / ".local/state/pstack-t3"
 DAY = 86400
+MAX_ATTEMPTS = 3
 
 
 def save(path, data):
@@ -28,21 +28,28 @@ def assess(base, candidate, lock, folder, adapter, now, judge=review):
     key = fingerprint([adapter, fingerprint(inputs(candidate)), lock["t3"]])
     path = folder / f"{key}.json"
     state = json.loads(path.read_text()) if path.exists() else {"first": now}
-    if state.get("status") in {"hold", "sent"}:
-        return state["status"], None
+    if state.get("status") == "hold":
+        return "hold", None
+    if state.get("status") == "sent" and now <= state.get("sent", 0) + TICKET_LIFETIME:
+        return "sent", None
+    if state.get("attempts", 0) >= MAX_ATTEMPTS:
+        raise RuntimeError(f"Review attempts exhausted for {key}")
     decision = compare(base, candidate, published, lock)
     if decision.status != "review":
         return decision.status, None
     if now - state["first"] < DAY:
         save(path, state)
         return "cooling", None
-    receipt = decision.receipt(adapter)
+    attempt = dict(
+        first=state["first"], receipt=decision.receipt(adapter), attempts=state.get("attempts", 0) + 1
+    )
+    save(path, {**attempt, "status": "pending"})
     try:
         verdicts = judge(decision.evidence)
-    except (ValueError, KeyError, TypeError, subprocess.SubprocessError, OSError):
-        save(path, {"status": "hold", "receipt": receipt, "first": state["first"]})
-        raise
-    save(path, dict(first=state["first"], receipt=receipt, verdicts=verdicts))
+    except ReviewHold as exc:
+        save(path, {**attempt, "status": "hold", "reason": str(exc)})
+        return "hold", None
+    save(path, {**attempt, "verdicts": verdicts})
     return "reviewed", (path, make_ticket(decision, adapter, int(time.time())))
 
 
@@ -81,7 +88,7 @@ def main():
             f"ticket={ticket}",
         )
         state = json.loads(path.read_text())
-        save(path, {**state, "status": "sent"})
+        save(path, {**state, "status": "sent", "sent": time.time()})
 
 
 if __name__ == "__main__":

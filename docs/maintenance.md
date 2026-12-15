@@ -53,7 +53,10 @@ mise cache.
    use that pin even while the upstream tip is on hold.
 5. To adopt a reviewed change, update `upstream.json` and check out that exact
    cursor/plugins commit. Review each existing repair against the new text.
-   For a dependency change, update the licences and Bun locks as needed.
+   If upstream restored the original text or changed a repaired line,
+   remove that stale entry from `release.json` before sealing. Check how
+   the new source translates. For a dependency change, update the licences
+   and Bun locks as needed.
 6. Rebuild the manifest only after reviewing the changes. From the repository
    root, run the checks below with `plugins` set to the checkout path.
 
@@ -99,6 +102,10 @@ be able to dispatch the update workflow. Keep the checkout clean.
 3. Check `journalctl --user -u pstack-t3-review.service`. Review records live
    under `~/.local/state/pstack-t3/`. Each filename uses the key in the
    corresponding issue. Treat record contents as untrusted model output.
-4. If access failed, restore service access. Move only the affected record
-   aside before you start the service again. This restarts the waiting period.
-   A held or dispatched record otherwise prevents repeat model calls.
+4. An explicit rejection ends automatic review for that candidate. A timeout,
+   invalid response or failed dispatch can retry on the next run. If a dispatch
+   fails to reach stable, the host can review again after the ticket expires.
+   The host allows three attempts in total to limit repeated model calls.
+5. After repeated failures, check the service journal and workflow logs.
+   Resolve the cause and move only the affected record aside before starting
+   the service again. This restarts the waiting period.

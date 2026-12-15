@@ -1,15 +1,20 @@
+import json
+import os
 import shutil
 import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
 
+import gate
+import maintain
 from build import compile_tree
 from drift import compare, single_line_anchor, snapshot
 from gate import make_ticket, ticket_valid
 from install import LOCK
 from integrity import approved, inputs, verify_source, verify_tree
-from review import review
+from review import ReviewHold, review
 from test_metadata import rejects, replace
 
 source = Path(sys.argv[1]).resolve()
@@ -18,6 +23,67 @@ new_lock = dict(LOCK, plugins="a" * 40)
 adapter = "b" * 40
 owner = "andrewesweet"
 pause = "skills/poteto-mode/playbooks/pause-safely.md"
+
+
+def check_cycle(proposal, folder, base, candidate, old):
+    def answer(model, _, data):
+        if "sonnet" in model:
+            return dict(verdict="pass", before=old, after=old.replace(",", ""), obligations=old)
+        return dict(
+            verdict="pass",
+            reason="editorial",
+            evidence=["Stop at a safe boundary." for _ in data["outputs"]],
+        )
+
+    def judge(evidence):
+        return review(evidence, answer)
+
+    def assess(day, fn=judge):
+        return maintain.assess(base, candidate, new_lock, folder, adapter, day * maintain.DAY, fn)
+
+    with patch.object(maintain, "compare", return_value=proposal):
+        assert assess(0) == ("cooling", None)
+        try:
+            assess(1, Mock(side_effect=TimeoutError))
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("Timeout did not signal a failed review")
+        status, (path, ticket) = assess(2)
+        assert status == "reviewed" and ticket_valid(proposal, adapter, owner, ticket)
+        state = json.loads(path.read_text())
+        assert state["attempts"] == 2
+        maintain.save(path, dict(state, status="sent", sent=2 * maintain.DAY))
+        assert assess(2) == ("sent", None)
+        assert assess(3)[0] == "reviewed"
+        try:
+            assess(4)
+        except RuntimeError as exc:
+            assert "attempts exhausted" in str(exc)
+        else:
+            raise AssertionError("Review budget exceeded")
+        path.unlink()
+        assert assess(0)[0] == "cooling"
+        assert assess(1, Mock(side_effect=ReviewHold("rejected"))) == ("hold", None)
+        assert assess(2) == ("hold", None)
+
+    with (
+        patch.dict(os.environ, GITHUB_ACTOR=owner),
+        patch.object(gate, "checkout"),
+        patch.object(gate, "run", return_value=adapter),
+        patch.object(gate, "compare", return_value=proposal),
+        patch.object(gate, "write") as write,
+        patch.object(gate, "output") as output,
+    ):
+        gate.prepare(candidate, new_lock["plugins"], new_lock["t3"], True, "")
+        write.assert_not_called()
+        assert output.call_args.kwargs["status"] == "hold"
+        gate.prepare(candidate, new_lock["plugins"], new_lock["t3"], True, ticket)
+        write.assert_any_call("release.json", proposal.seal)
+        write.assert_any_call("upstream.json", new_lock)
+        assert output.call_args.kwargs["status"] == "ready"
+    print("Timeout recovered, expired dispatch retried, rejection final and publication gated")
+
 
 with TemporaryDirectory() as tmp:
     temp = Path(tmp)
@@ -66,6 +132,7 @@ with TemporaryDirectory() as tmp:
         "repairs"
     ].keys() == {pause}
     assert proposal.seal["trees"] == published["trees"]
+    check_cycle(proposal, temp, base, candidate, old)
     ticket = make_ticket(proposal, adapter, now)
     assert ticket_valid(proposal, adapter, owner, ticket)
     assert not ticket_valid(proposal, adapter, owner, make_ticket(proposal, adapter, now - 8000))
