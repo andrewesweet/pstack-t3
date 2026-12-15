@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from adapt import adapt, residue
+from adapt import TRACE, adapt, residue
 
 HERE = Path(__file__).resolve().parent
 PROVIDERS = {
@@ -21,11 +21,57 @@ PROVIDERS = {
 KIT = {"deslop", "control-ui", "control-cli"}
 MARK = "<!-- pstack-t3 managed -->"
 NOTICE = "LICENSE.pstack-t3"
+POLICY = "agents/openai.yaml"
+EXPLICIT_ONLY = f"# {MARK}\npolicy:\n  allow_implicit_invocation: false\n"
+REVIEWED_SKILL_FIELDS = {
+    "name": str,
+    "description": str,
+    "disable-model-invocation": bool,
+    "paths": list,
+    "icon": str,
+    "color": str,
+}
+REVIEWED_AGENT_FIELDS = {"name": str, "description": str, "is_background": bool, "model": str}
 
 
 def split(text):
-    _, header, body = text.split("---", 2)
-    return yaml.safe_load(header), body.lstrip()
+    match = re.fullmatch(r"---\n(.*?\n)---\n(.*)", text, re.S)
+    if not match:
+        raise ValueError("missing or unterminated frontmatter")
+    header, body = match.groups()
+    try:
+        node = yaml.compose(header, yaml.SafeLoader)
+        meta = yaml.safe_load(header)
+    except yaml.YAMLError as err:
+        raise ValueError(f"invalid frontmatter: {err}") from err
+    if not isinstance(meta, dict):
+        raise ValueError("frontmatter is not a mapping")
+    seen = set()
+    for key, _ in node.value:
+        # Rejecting other tags also rejects "<<", which could hide a duplicate.
+        if key.tag != "tag:yaml.org,2002:str":
+            raise ValueError(f"frontmatter key {key.value!r} is not a string")
+        if key.value in seen:
+            raise ValueError(f"duplicate frontmatter field {key.value!r}")
+        seen.add(key.value)
+    return meta, body.lstrip()
+
+
+def metadata(rel, text, fields):
+    try:
+        meta, body = split(text)
+    except ValueError as err:
+        raise ValueError(f"{rel}: {err}") from err
+    if unknown := sorted(meta.keys() - fields.keys()):
+        raise ValueError(f"{rel}: review unknown frontmatter fields {unknown}")
+    for field in ("name", "description"):
+        if not meta.get(field):
+            raise ValueError(f"{rel}: missing frontmatter field {field!r}")
+    for field, value in meta.items():
+        kind = fields[field]
+        if type(value) is not kind or (kind is list and any(type(item) is not str for item in value)):
+            raise ValueError(f"{rel}: frontmatter field {field!r} has unexpected value {value!r}")
+    return meta, body
 
 
 def check(tree, root):
@@ -50,7 +96,7 @@ def check(tree, root):
                 raise ValueError(f"{path}: broken reference {ref}")
 
 
-def compile_tree(source, tree, provider, root, windows=""):
+def compile_tree(source, tree, provider, root, windows="", *, repairs=None, trace=None):
     skills = tree / "skills"
     for folder in ("skills", "agents"):
         shutil.copytree(
@@ -75,12 +121,18 @@ def compile_tree(source, tree, provider, root, windows=""):
         f"Resolve this skill's relative files under `{root}/skills/NAME/`. "
         f"Use `~/{directory}/` for personal skills. {windows}"
     )
+    explicit = set()
     for path in tree.rglob("*.md"):
         rel = path.relative_to(tree).as_posix()
         body = path.read_text()
+        if repairs and rel in repairs:
+            before, after = repairs[rel]
+            if body.count(before) != 1:
+                raise ValueError(f"Stale repair for {rel}")
+            body = body.replace(before, after)
         front = ""
         if path.name == "SKILL.md":
-            meta, body = split(body)
+            meta, body = metadata(rel, body, REVIEWED_SKILL_FIELDS)
             name = path.parent.name
             if meta["name"] != name or not re.fullmatch("[a-z0-9-]{1,57}", name):
                 raise ValueError(f"Invalid skill name in {rel}")
@@ -93,11 +145,13 @@ def compile_tree(source, tree, provider, root, windows=""):
                 "an always-applied rule", "a shared role file"
             )
             front = f"---\nname: pstack-{name}\ndescription: {json.dumps(desc, ensure_ascii=False)}\n"
-            if provider == "claude" and meta.get("disable-model-invocation"):
-                front += "disable-model-invocation: true\n"
+            if meta.get("disable-model-invocation"):
+                explicit.add(name)
+                if provider == "claude":
+                    front += "disable-model-invocation: true\n"
             front += "---\n\n" + intro.replace("NAME", name).strip() + "\n\n"
         elif rel.startswith("agents/"):
-            _, body = split(body)
+            _, body = metadata(rel, body, REVIEWED_AGENT_FIELDS)
         if rel == "skills/statechart/references/render.md":
             body = re.sub(
                 r"Install the npm package [^.]+(?:\.\d+)*[^.]*\.",
@@ -111,7 +165,11 @@ def compile_tree(source, tree, provider, root, windows=""):
                 "Use the Linux script under WSL with the preinstalled tools.",
                 body,
             )
-        body = adapt(rel, body, provider)
+        token = TRACE.set(trace.setdefault(rel, []) if trace is not None else None)
+        try:
+            body = adapt(rel, body, provider)
+        finally:
+            TRACE.reset(token)
         body = re.sub(
             r"@ROOT@/((?:docs/|README)[^)\s`]+)",
             r"https://github.com/cursor/plugins/blob/main/pstack/\1",
@@ -143,4 +201,10 @@ def compile_tree(source, tree, provider, root, windows=""):
             notice += f"\nAdapted from cursor/plugins/{plugin}\n\n".encode()
             notice += (tree / f"LICENSE.{plugin}").read_bytes()
         (skills / name / NOTICE).write_bytes(notice)
+        policy = skills / name / POLICY
+        if policy.exists():
+            raise ValueError(f"Review upstream Codex metadata in skills/{name}/{POLICY}")
+        if provider == "codex" and name in explicit:
+            policy.parent.mkdir(exist_ok=True)
+            policy.write_text(EXPLICIT_ONLY)
     return sorted(names)

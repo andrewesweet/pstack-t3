@@ -1,0 +1,17 @@
+{
+  "lock": {
+    "plugins": "f15e96d3151566e00c8b23b9d1fc5b0a449015a3",
+    "t3": "v0.1.16"
+  },
+  "repairs": {},
+  "source": "67f66d192413bb48c39a66a14730dfacd0ff9fe8be0b58bb7649edb3cdec8b7e",
+  "trace": "aece6dbc9e953a8768d23841c5f31287aa53ddec4b20bf948d180cb9214816aa",
+  "trees": {
+    "linux/claude": "add3787af72549366bc3ddf43eb6d832ff4d6b688f939f8bfa6ad6dd5e82ac1e",
+    "linux/codex": "a99c9157de8aa1066a16b6c785b0e934634d7a243ef2a398117d056f272dfcea",
+    "linux/opencode": "92ae5102e512183d28dcde35dad98b74a25b21587295c49c9d3e42e0f087b0d7",
+    "windows/claude": "63a650ce23a6e356a295069e3a5492176c605ab3d13c6806f3bc14f3349b2efa",
+    "windows/codex": "31790ecc1e708803f5050889c7b45607e8a963cf033d282223b63fa9a4b8aa38",
+    "windows/opencode": "771578b9a43ff30cebf36aede52a7d6bb7f88985b25650c60812efeb35278a56"
+  }
+}

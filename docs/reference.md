@@ -49,6 +49,9 @@ All user paths are relative to the profile's home directory.
 
 The manifest records the active release, upstream revisions, profile paths
 and file hashes. Each skill has `SKILL.md` and `LICENSE.pstack-t3`.
+For explicit-only skills, Codex also reads `agents/openai.yaml`.
+Claude reads `disable-model-invocation` in the skill header. OpenCode
+may still choose those skills implicitly.
 The [licence reference](licences.md) lists the authors and original notices.
 
 ## Windows
@@ -78,7 +81,9 @@ The adapter includes `control-cli`, `control-ui` and `deslop` from Cursor Team K
 
 ## Update schedule
 
-GitHub Actions checks upstream daily at 04:17 UTC and on pushes to `main`.
+GitHub Actions checks upstream daily at 04:17 UTC. Pushes and pull requests
+build the pinned inputs. The review host checks for prose changes at 03:12 UTC.
+See [review setup](maintenance.md#configure-the-review-host).
 The host-up user timer checks `stable` at 06:00 and 18:00 local time with up
 to 25 minutes of random delay. A persistent timer catches up after downtime.
 Windows updates depend on the WSL timer. Manual installations have no timer.

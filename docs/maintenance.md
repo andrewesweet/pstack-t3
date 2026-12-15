@@ -38,3 +38,67 @@ mise cache.
    Keep `LICENSE.pstack-t3` with any skill folder you redistribute.
 5. Test the proposed dependencies with the [release workflow](../.github/workflows/update.yml)
    on a pull request. Check the generated notices before merging.
+
+## Investigate a held update
+
+1. Find the `Held pstack update` issue and open its workflow log. Check the
+   candidate, reason and changed paths. A `review-required` result can appear
+   during the initial 24-hour wait.
+2. Compare the candidate with the plugins revision in the published
+   [manifest](../release.json). Include all intervening changes.
+3. For a missing match, inspect the source sentence and its surrounding
+   requirements. Check the output in all three providers and both layouts.
+4. For a translation fix, add a failing case to [the scenarios](../scenarios.py).
+   Update the adapter on the pinned source first. Pushes and pull requests
+   use that pin even while the upstream tip is on hold.
+5. To adopt a reviewed change, update `upstream.json` and check out that exact
+   cursor/plugins commit. Review each existing repair against the new text.
+   For a dependency change, update the licences and Bun locks as needed.
+6. Rebuild the manifest only after reviewing the changes. From the repository
+   root, run the checks below with `plugins` set to the checkout path.
+
+   ```sh
+   python3 gate.py seal "$plugins"
+   git diff -- release.json upstream.json
+   python3 scenarios.py "$plugins"
+   python3 test_metadata.py "$plugins"
+   python3 test_drift.py "$plugins"
+   python3 test.py "$plugins"
+   ```
+
+7. Review the changed hashes and repairs with the code. After publication,
+   confirm the release reached `stable` and close the issue.
+8. To roll back, restore the previous reviewed pins, adapter and manifest
+   in a new commit. Keep the branch history intact for fast-forward updates.
+
+## Configure the review host
+
+Use one trusted Linux account with the managed stable checkout. Sign in to
+Claude Code and GitHub CLI. The GitHub account must own this repository and
+be able to dispatch the update workflow. Keep the checkout clean.
+
+1. Run the calibration whenever you change models or review prompts.
+   It makes live model calls using your Claude subscription.
+
+   ```sh
+   cd ~/.local/share/pstack-t3/adapter
+   python3 review.py
+   ```
+
+2. Check that the editorial example passes and all three adverse examples
+   fail. Install the timer on the review host only.
+
+   ```sh
+   mkdir -p ~/.config/systemd/user
+   cp systemd/pstack-t3-review.* ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now pstack-t3-review.timer
+   systemctl --user start pstack-t3-review.service
+   ```
+
+3. Check `journalctl --user -u pstack-t3-review.service`. Review records live
+   under `~/.local/state/pstack-t3/`. Each filename uses the key in the
+   corresponding issue. Treat record contents as untrusted model output.
+4. If access failed, restore service access. Move only the affected record
+   aside before you start the service again. This restarts the waiting period.
+   A held or dispatched record otherwise prevents repeat model calls.

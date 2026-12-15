@@ -27,16 +27,66 @@ Windows receives files it can read directly. Its scripts use the same WSL
 toolchain as the Linux profile. This avoids a second installation of Java
 and the model checker, but Windows needs WSL to run those scripts.
 
+## What can ship automatically
+
+A punctuation edit can stop an exact match. A new restriction in a section the
+adapter replaces can disappear even if every output byte stays the same. The
+[update workflow](../.github/workflows/update.yml) compares the candidate with
+the last published inputs. If an update stalls, the next comparison still
+includes the held changes.
+
+| Change | Decision |
+| --- | --- |
+| Only unrelated plugins changed | Skip the release and model calls. |
+| Only plugin version labels or the T3 release changed | Run checks. |
+| Preserved prose with no new tool references | Request semantic review. |
+| Lost match after a small punctuation or spacing edit | Try one repair. |
+| Lost instructions, new tools, scripts or metadata | Hold for review. |
+| Review fails, times out or lacks evidence | Keep the published release. |
+
+The [manifest](../release.json) records the pins, source fingerprint, rule
+trace digest, exact repairs and hashes for Linux and Windows on each provider.
+The trace records matched text and offsets at each translation stage. A
+changed match blocks automatic approval even if the rule still matches once.
+
+A repair can restore one previously accepted line per affected document.
+The candidate line must be unique. The only permitted differences are
+spaces between words, apostrophe style within a word and commas before
+"and" or "or".
+The repaired document must reproduce the previous translation in every layout.
+A model cannot write a replacement, a test or Python code.
+
+## How a review works
+
+A separate review host waits at least 24 hours after first seeing a change.
+Claude Sonnet 4.6 extracts obligations from the original source diff before
+it sees any translations. A fresh Claude Opus 5.5 session checks that analysis
+against the source and each distinct translation. Both must return a pass with
+quotes the controller can find in the evidence. Large or ambiguous edits
+stay on hold.
+
+The models share a vendor and may make the same mistake. The host runs
+Claude Code with tools, MCP connections, customisations and session persistence
+disabled. It sends public workflow text to the models. The controller alone
+uses GitHub credentials. The reviews cannot establish that upstream intent
+is safe.
+
+A dispatch from the repository owner carries a two-hour digest tied to the
+adapter commit, candidate revision, evidence and outputs. The digest detects
+drift. GitHub authenticates the caller. Neither issue comments nor model
+responses can override a structural failure.
+
 ## What a passing build proves
 
-The [workflow](../.github/workflows/update.yml) checks selected tool names
-and source paths in the latest stable T3 release. It compiles the skills
-and checks references, licences and known Cursor instructions. The tests run
-the PR watcher help command, exercise a model with a known counterexample,
-render an SVG and check recovery from a damaged installation.
+The test job checks T3 tool declarations and runs tests of the translated
+instructions, the watcher, a TLA+ counterexample, SVG rendering and recovery.
+The publisher rebuilds the manifest without running upstream helpers. The
+installer checks file content against the approved hashes after normalising
+installation paths. Earlier releases remain available to active sessions.
 
-The publishing job verifies the tested dependency lock before it advances
-`stable`. A failed test leaves the previous release in place. These checks
-cannot predict how a model will interpret every instruction. The
-[provider probe](installation.md#check-the-provider-catalogue) checks what
-each local provider actually lists.
+The instruction tests check the text an agent receives. A passing test cannot
+guarantee the agent will act on it. The [provider probe](installation.md#check-the-provider-catalogue)
+checks which skills each provider lists.
+
+An adapter change on `main` can update the pins and manifest after review.
+Anyone with write access to that branch can also change the checks.

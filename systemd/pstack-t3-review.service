@@ -1,0 +1,11 @@
+[Unit]
+Description=Review pstack workflow changes against the last published release
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/.local/share/pstack-t3/adapter
+ExecStart=/usr/bin/python3 maintain.py
+TimeoutStartSec=35min
+UMask=0077
+NoNewPrivileges=true

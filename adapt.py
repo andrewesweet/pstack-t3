@@ -4,9 +4,19 @@ import fnmatch
 import posixpath
 import re
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
+from hashlib import sha256
 
 ROOT = "@ROOT@"
+TRACE: ContextVar[list | None] = ContextVar("trace", default=None)
+
+
+def record(rule, text, start, end):
+    if (events := TRACE.get()) is not None:
+        events.append((rule, start, end, sha256(text[start:end].encode()).hexdigest()))
+
+
 MODELS_FILE = "~/.config/pstack/models.md"
 
 
@@ -25,7 +35,7 @@ class Provider:
 PROVIDERS = {
     "claude": Provider(
         native="the `Agent` tool (`run_in_background: false`)",
-        explore='the `Agent` tool (`subagent_type: "Explore"`)',
+        explore='the `Agent` tool (`subagent_type: "Explore"`, `run_in_background: false`)',
         todo="the session's todo tool (`TodoWrite` or `TaskCreate`)",
         question="`AskUserQuestion`",
         multi_select="`multiSelect: true`",
@@ -61,10 +71,9 @@ STAY_IN_PROJECT = (
     "Stay in this project's threads. Never pass `allProjects` or another project's id, "
     "because that reads private chats from unrelated projects."
 )
+PROJECT_SKILLS = "`.{agents,claude,codex,cursor,opencode}/skills/`"
 WORKTREE_CHILD = '`delegate_task` child in its own worktree (`isolation: "worktree"`)'
-HEARTBEAT = (
-    '`schedule_task` with `schedule: {type: "interval", everyMs}` and `bindToCurrentThread: true`'
-)
+HEARTBEAT = '`schedule_task` with `schedule: {type: "interval", everyMs}` and `bindToCurrentThread: true`'
 
 Replacement = str | Callable[[re.Match[str]], str]
 Rule = tuple[str, str, Replacement]
@@ -84,7 +93,9 @@ def _defaults_paragraph(p: Provider) -> str:
         "its own checkout or PR, and an explicit `target` per role, threads you launch "
         "included. Never pass `runtimeMode`. Children inherit yours. "
         f"Use {p.native} only when the role's target is your own provider, model and "
-        "options and the child shares your checkout."
+        "options and the child shares your checkout. A generated project skill, such as "
+        f"`verify-<app>`, may sit in another provider's folder. Search {PROJECT_SKILLS} for it and "
+        "give each child that needs it the absolute path of its `SKILL.md`."
     )
 
 
@@ -215,8 +226,9 @@ BABYSIT_FORGE = (
 AUTONOMOUS_WAKE = (
     "2. Pick the wake mechanism. T3 wakes you on the events it tracks: a delegate finishing, "
     "and each PR you `watch_pull_request` (failed or passed checks, new comments or reviews, "
-    "conflicts, merge). Any other event, such as a ref advancing, and a run with no event "
-    f"get a heartbeat: {HEARTBEAT}, whose prompt names this playbook and the predicate. "
+    "conflicts, merge). Never use a heartbeat to wait on a PR. Any other event, such as a "
+    f"ref advancing, and a run with no event get a heartbeat: {HEARTBEAT}, whose prompt names "
+    "this playbook and the predicate. "
     "Size it to when the result is worth re-checking, and keep it long when an event wakes "
     "you first. Delete it with `delete_scheduled_task` when the run stops. Never wait with "
     "`sleep`, polling loops or `--watch` flags. Pick each subagent's reasoning level for "
@@ -237,8 +249,8 @@ def _heartbeat_audit(m: re.Match[str]) -> str:
     return (
         f'create an audit heartbeat (`schedule_task` with `schedule: {{type: "interval", '
         f"everyMs: {every}}}`, `bindToCurrentThread: true`, and a prompt that names this "
-        "playbook's path), and delete it with `delete_scheduled_task` once no delegated "
-        "work is left"
+        "playbook's path and leaves PR waits to `watch_pull_request`), and delete it with "
+        "`delete_scheduled_task` once no delegated work is left"
     )
 
 
@@ -295,6 +307,11 @@ def _file_rules(p: Provider) -> list[Rule]:
             "skills/poteto-mode/playbooks/autonomous-run.md",
             r"(?m)^2\. Pick the wake mechanism using Cursor's `/loop` command.*$",
             AUTONOMOUS_WAKE,
+        ),
+        (
+            "skills/poteto-mode/playbooks/autonomous-run.md",
+            r"Do not park reversible work for the human or use `AskQuestion`\.",
+            "Do not park reversible work for the human. Never ask a question, by tool or in chat.",
         ),
         (
             "skills/poteto-mode/playbooks/autopilot-full.md",
@@ -400,8 +417,16 @@ def _file_rules(p: Provider) -> list[Rule]:
         (
             "skills/poteto-mode/playbooks/shipping.md",
             r"with `origin pr merge <pr>` or `gh pr merge <pr> --squash`",
-            "with `pull_request_merge` and `expectedHeadSha` set to the verdict's head when T3 "
-            "lists it, else with `origin pr merge <pr>` or `gh pr merge <pr> --squash`",
+            "with `pull_request_merge` and `expectedHeadSha` set to the verified head when T3 "
+            "lists it, else with `origin pr merge <pr>` or "
+            "`gh pr merge <pr> --squash --match-head-commit <verified-head>`",
+        ),
+        (
+            "skills/poteto-mode/playbooks/shipping.md",
+            r"On Origin the plain command also merges",
+            "The verified head is the PR's current head SHA, once its verdict covers that SHA "
+            "directly or through step 3's patch-id rule. After a rebase, never pin the old verdict "
+            "SHA. On Origin the plain command also merges",
         ),
         (
             "skills/poteto-mode/playbooks/shipping.md",
@@ -478,8 +503,15 @@ def _file_rules(p: Provider) -> list[Rule]:
         (
             "skills/interrogate/SKILL.md",
             r"Copy the scope's uncommitted changes into each worktree\.",
-            "Copy the scope's uncommitted changes into each worktree, because "
-            '`isolation: "worktree"` leaves them out.',
+            '`isolation: "worktree"` leaves out uncommitted changes, and you cannot reach a '
+            "child's worktree before it starts. When the scope has any, before you delegate, save "
+            "`git diff --binary HEAD` as a patch outside the checkout, copy the scope's untracked "
+            "files beside it, and note the `HEAD` SHA. Give each adversary that SHA and the "
+            "absolute paths of the patch and the files. Right after it reads worker.md, it runs "
+            "`git switch --detach <sha>`, applies the patch with `git apply --index`, copies the files to "
+            "their repository paths, and verifies that `git diff --binary HEAD` matches the patch "
+            "and the copies match. If any step fails, it reports `BLOCKED` and stops. Count that "
+            "as a dropout, not as no findings.",
         ),
         (
             "skills/swarm/SKILL.md",
@@ -540,8 +572,7 @@ def _file_rules(p: Provider) -> list[Rule]:
         (
             "skills/recall/SKILL.md",
             r"skip the current chat plus obvious noise \(subagent, eval, and test chats\)",
-            "skip this thread (" + OWN_THREAD + ") plus obvious noise (subagent, eval, and "
-            "test threads)",
+            "skip this thread (" + OWN_THREAD + ") plus obvious noise (subagent, eval, and test threads)",
         ),
         ("skills/recall/SKILL.md", r"citing the chat UUID", "citing the thread's `link`"),
         ("skills/recall/SKILL.md", r"The raw transcripts stay", "The raw threads stay"),
@@ -570,6 +601,44 @@ def _file_rules(p: Provider) -> list[Rule]:
             "reads the threads whose ids the parent provides, with `t3_thread_read`",
         ),
         ("skills/automate-me/SKILL.md", r"`allow_multiple: true`", p.multi_select),
+        (
+            "skills/automate-me/SKILL.md",
+            r"Use the `AskQuestion` tool \(structured multi-choice\) rather than",
+            f"Ask structured multi-choice questions with {p.question}, rather than",
+        ),
+        (
+            "skills/make-bot-ui/SKILL.md",
+            r"Agents on this computer share one Tailscale node\.",
+            "Do this section only when the user asks for tailnet access. Otherwise skip it, stay "
+            "on localhost, and give the user `http://localhost:<port>`.\n\n"
+            "Agents on this computer share one Tailscale node.",
+        ),
+        (
+            "skills/maintain-verification-skill/SKILL.md",
+            r"\(usually `\.cursor/skills/verify-\*/`\)",
+            f"(usually `verify-*`; search {PROJECT_SKILLS})",
+        ),
+        (
+            "skills/maintain-verification-skill/SKILL.md",
+            r"One read-only subagent per feature file, launched concurrently\.",
+            "One read-only subagent per feature file, launched concurrently, each given the "
+            "absolute paths of the verification skill's `SKILL.md` and its feature file.",
+        ),
+        (
+            "skills/maintain-formal-verification-skill/SKILL.md",
+            r"so find it by what it does:",
+            f"so search {PROJECT_SKILLS} and find it by what it does:",
+        ),
+        (
+            "skills/setup-pstack/SKILL.md",
+            r"\(a `verify-\*` skill, or an existing harness\)",
+            f"(a `verify-*` skill in any of {PROJECT_SKILLS}, or an existing harness)",
+        ),
+        (
+            "skills/setup-pstack/SKILL.md",
+            r"\(a project skill that runs",
+            f"(a project skill in any of {PROJECT_SKILLS} that runs",
+        ),
         (
             "skills/show-me-your-work/SKILL.md",
             r"Read this run's transcript under the active workspace's `agent-transcripts/` "
@@ -666,7 +735,8 @@ def _file_rules(p: Provider) -> list[Rule]:
         (
             "skills/poteto-help/SKILL.md",
             r"(?m)^- `/loop` and `/create-skill` are Cursor built-ins\.$",
-            "- Unattended runs wake on T3 heartbeats (`schedule_task`), not on a loop command.",
+            "- Unattended runs wake on T3's delegate and PR events, and on heartbeats "
+            "(`schedule_task`) for anything else, not on a loop command.",
         ),
         (
             "skills/poteto-help/SKILL.md",
@@ -748,6 +818,7 @@ def _replace_section(text: str, old_heading: str, body: str | None, heading: str
     if span is None:
         return text
     start, stop = span
+    record(old_heading, text, start, stop)
     new = "" if body is None else f"{heading or old_heading}\n\n{body}\n\n"
     return text[:start] + new + text[stop:].lstrip("\n")
 
@@ -767,6 +838,7 @@ def _rewrite_models_shape(text: str) -> str:
     if span is None:
         return text
     start, stop = span
+    record("### 5. Write the rule", text, start, stop)
     section = text[start:stop]
     block = re.search(r"```\n(.*?)```", section, re.DOTALL)
     if block is None:
@@ -826,6 +898,13 @@ def _shared_rules(p: Provider) -> list[Rule]:
         ),
         (r"omit `model` so the workers run", "pass no `target` so the workers run"),
         (
+            r"If the Task tool rejects a slug, (?:use the nearest valid slug of the same family"
+            r"(?: or drop the seat, keep at least two runners, and say so|, then the next such entry, or skip the judge, and say so)"
+            r"|use the default and say so\. If it rejects the default, use the closest valid slug "
+            r"of the same family from its error message)\.",
+            "Report unavailable models. Never switch a user-selected provider or model without permission.",
+        ),
+        (
             r"If the Task tool rejects a slug",
             "If `orchestrator_capabilities` does not list a value or `delegate_task` rejects it",
         ),
@@ -843,6 +922,7 @@ def _shared_rules(p: Provider) -> list[Rule]:
         (r"spawn one readonly judge", "spawn one read-only judge, whose brief forbids edits,"),
         (r",? in agent mode because readonly strips MCP access,?", ","),
         (r"every Task spawn", "every subagent spawn"),
+        (r"Prefer AskQuestion over free text\.", f"Ask with {p.question}."),
         (r"`?\bAskQuestion\b`?", p.question),
         (r"the todolist tool", p.todo),
         (r"Open a todolist", f"Open a todo list in {p.todo}"),
@@ -863,7 +943,10 @@ def _map_models(text: str) -> str:
     )
     text = re.sub(
         r"Fable 5\.2 and Gemini have no fast slug,.*?medium`\.",
-        "Use fast mode only where the provider lists it.",
+        "Use fast mode only where the provider lists it. A `codex:gpt-6.3-astra` entry in a panel "
+        "role takes its own target, `xhigh` moved by the budget, so `large` keeps "
+        "`codex:gpt-6.3-astra xhigh`, `medium` writes `codex:gpt-6.3-astra high`, and `small` "
+        "writes `codex:gpt-6.3-astra medium`. Every other default panel seat starts at `high`.",
         text,
     )
     text = text.replace("A Gemini seat", "A Codex seat").replace("`gemini-*`", "`gpt-*`")
@@ -903,6 +986,9 @@ def _absolutize_paths(path: str, text: str) -> str:
 
 def _apply(rules: list[Rule], text: str) -> str:
     for pattern, replacement in rules:
+        if TRACE.get() is not None:
+            for match in re.finditer(pattern, text):
+                record(sha256(pattern.encode()).hexdigest()[:16], text, *match.span())
         repl = replacement if callable(replacement) else (lambda _m, r=replacement: r)
         text = re.sub(pattern, repl, text)
     return text

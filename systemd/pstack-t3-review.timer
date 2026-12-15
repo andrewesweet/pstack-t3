@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for pstack prose changes on the review host
+
+[Timer]
+OnCalendar=*-*-* 03:12:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -11,11 +11,12 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from build import HERE, MARK, NOTICE, PROVIDERS, compile_tree
+from build import HERE, MARK, NOTICE, POLICY, PROVIDERS, compile_tree
+from integrity import verify_source, verify_tree, windows_note
 
 LOCK = json.loads((HERE / "upstream.json").read_text())
 TOOLS = ["git", "rg", "jq", "gh", "bash", "bun", "node", "mise", "ffmpeg"]
-ENTRY_FILES = ("SKILL.md", NOTICE)
+PUBLISH_ORDER = (POLICY, NOTICE, "SKILL.md")
 BASE = Path(".local/share/pstack-t3")
 
 
@@ -54,7 +55,9 @@ def check_license(name, root, manifest):
     for path in root.rglob("*"):
         if path == root / "LICENSE" or "node_modules" in path.relative_to(root).parts:
             continue
-        if re.fullmatch(r"(licen[cs]e|notice|copying|copyright|attribution)s?([._-].*)?", path.name, re.I):
+        if re.fullmatch(
+            r"(licen[cs]e|notice|copying|copyright|attribution)s?([._-].*)?", path.name, re.I
+        ):
             raise ValueError(f"Review additional notice {path}")
 
 
@@ -118,33 +121,48 @@ def watch_dependencies(tree):
     (scripts / "node_modules/.poteto-mode-tools-install-key").write_text(key.hexdigest())
 
 
+def entry_to_skill_folder(path):
+    parts = [path, *path.parents]
+    return parts[: 1 + next(i for i, part in enumerate(parts) if part.name.startswith("pstack-"))]
+
+
 def owned(path):
     return (
-        not path.is_symlink()
-        and not path.parent.is_symlink()
+        not any(part.is_symlink() for part in entry_to_skill_folder(path))
         and path.is_file()
-        and MARK in path.read_text()
+        and MARK.encode() in path.read_bytes()
     )
 
 
 def entries(home, release):
     return {
-        home / directory / ("pstack-" + skill.parent.name) / filename: skill.with_name(filename)
+        home / directory / ("pstack-" + skill.parent.name) / filename: skill.parent / filename
         for provider, (directory, _) in PROVIDERS.items()
         for skill in (release / provider / "skills").glob("*/SKILL.md")
-        for filename in ENTRY_FILES
+        for filename in PUBLISH_ORDER
+        if filename != POLICY or (skill.parent / POLICY).is_file()
     }
+
+
+def check_entry(path):
+    folders = entry_to_skill_folder(path)[1:]
+    if (
+        path.is_symlink()
+        or any(folder.is_symlink() or (folder.exists() and not folder.is_dir()) for folder in folders)
+        or (path.exists() and not owned(path))
+    ):
+        raise ValueError(f"Refusing to overwrite {path}")
 
 
 def check_entries(home, release):
     for path in entries(home, release):
-        if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not owned(path)):
-            raise ValueError(f"Refusing to overwrite {path}")
+        check_entry(path)
 
 
 def publish(home, release):
     wanted = entries(home, release)
     for path, skill in wanted.items():
+        check_entry(path)
         if path.exists() and path.read_bytes() == skill.read_bytes():
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,10 +171,12 @@ def publish(home, release):
             shutil.copyfile(skill, tmp)
             tmp.replace(path)
     for directory, _ in PROVIDERS.values():
-        for filename in ENTRY_FILES:
+        for filename in reversed(PUBLISH_ORDER):
             for path in (home / directory).glob(f"pstack-*/{filename}"):
                 if path not in wanted and owned(path):
                     path.unlink()
+                    if filename == POLICY and not any(path.parent.iterdir()):
+                        path.parent.rmdir()
 
 
 def verify(home, state):
@@ -183,6 +203,8 @@ def deploy(home, windows, source=None, check=False):
             for f in (
                 "build.py",
                 "adapt.py",
+                "integrity.py",
+                "release.json",
                 "install.py",
                 "upstream.json",
                 "create-skill.md",
@@ -216,6 +238,7 @@ def deploy(home, windows, source=None, check=False):
         if run("git", "rev-parse", "HEAD", cwd=source) != LOCK["plugins"]:
             raise ValueError("Unexpected upstream revision")
         check_source(source)
+        manifest = verify_source(source, LOCK)
         for target in homes:
             folder = target / BASE / release
             folder.parent.mkdir(parents=True, exist_ok=True)
@@ -230,11 +253,11 @@ def deploy(home, windows, source=None, check=False):
                     if not native:
                         root = run("wslpath", "-m", root)
                         linux = home / BASE / release / provider
-                        note = (
-                            f"On Windows run bundled scripts via wsl.exe -d Ubuntu-24.04 -- bash -lc "
-                            f"with script root {linux}. Convert Windows input paths with wslpath."
-                        )
-                    compile_tree(source, stage / provider, provider, root, note)
+                        note = windows_note(linux)
+                    compile_tree(
+                        source, stage / provider, provider, root, note, repairs=manifest["repairs"]
+                    )
+                    verify_tree(manifest, stage / provider, provider, root, "" if native else str(linux))
                     if native:
                         watch_dependencies(stage / provider)
                 check_entries(target, stage)

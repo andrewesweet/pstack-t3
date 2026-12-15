@@ -6,7 +6,8 @@ an agent looking for a missing tool or the wrong playbook.
 
 This adapter translates those instructions for Claude Code, Codex and OpenCode.
 It installs each skill in the provider's own catalogue with its scripts and
-dependencies. A daily build tests upstream changes before it publishes them.
+dependencies. The [daily update check](docs/design.md#what-can-ship-automatically)
+holds changes that might alter a workflow until they pass review.
 
 If pstack is already installed, start a new T3 conversation and select
 `$pstack-poteto-help` to browse the skills or `$pstack-poteto-mode` to start work.
