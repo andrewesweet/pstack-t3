@@ -11,11 +11,11 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from build import HERE, PROVIDERS, compile_tree
+from build import HERE, MARK, NOTICE, PROVIDERS, compile_tree
 
 LOCK = json.loads((HERE / "upstream.json").read_text())
 TOOLS = ["git", "rg", "jq", "gh", "bash", "bun", "node", "mise", "ffmpeg"]
-MARK = "<!-- pstack-t3 managed -->"
+ENTRY_FILES = ("SKILL.md", NOTICE)
 BASE = Path(".local/share/pstack-t3")
 
 
@@ -44,9 +44,32 @@ def fetch(dest):
     run("git", "checkout", "-q", "--detach", commit, cwd=dest)
 
 
+def check_license(name, root, manifest):
+    metadata = json.loads((root / manifest).read_text())
+    if metadata.get("name") != name or metadata.get("license") != "MIT":
+        raise ValueError(f"Review the licence declaration in {root / manifest}")
+    approved = HERE / "LICENSES" / f"{name}.txt"
+    if (root / "LICENSE").read_bytes() != approved.read_bytes():
+        raise ValueError(f"Review changed licence or attribution for {name}")
+    for path in root.rglob("*"):
+        if path == root / "LICENSE" or "node_modules" in path.relative_to(root).parts:
+            continue
+        if re.fullmatch(r"(licen[cs]e|notice|copying|copyright|attribution)s?([._-].*)?", path.name, re.I):
+            raise ValueError(f"Review additional notice {path}")
+
+
+def check_package(modules, name):
+    package = modules / name
+    if set(modules.rglob("package.json")) != {package / "package.json"}:
+        raise ValueError(f"Review production dependencies in {modules}")
+    check_license(name, package, "package.json")
+
+
 def check_source(dest):
     if any(p.is_symlink() for d in ("pstack", "cursor-team-kit") for p in (dest / d).rglob("*")):
         raise ValueError("Unexpected upstream symlink")
+    for plugin in ("pstack", "cursor-team-kit"):
+        check_license(plugin, dest / plugin, ".cursor-plugin/plugin.json")
 
 
 def dependencies(source, stage):
@@ -64,6 +87,7 @@ def dependencies(source, stage):
         "--ignore-scripts",
         cwd=stage,
     )
+    check_package(stage / "node_modules", "pele")
     script = (source / "pstack/skills/statechart/scripts/run.ts").read_text()
     specs = [re.search(rf'const {tool}_TOOL =\s*"([^"]+)"', script)[1] for tool in ("JAVA", "TLC")]
     if not re.fullmatch(r"java@temurin-\d+", specs[0]) or not re.fullmatch(
@@ -89,6 +113,7 @@ def watch_dependencies(tree):
         "--ignore-scripts",
         cwd=scripts,
     )
+    check_package(scripts / "node_modules", "commander")
     key = sha256((scripts / "package.json").read_bytes() + b"\0" + (scripts / "bun.lock").read_bytes())
     (scripts / "node_modules/.poteto-mode-tools-install-key").write_text(key.hexdigest())
 
@@ -104,9 +129,10 @@ def owned(path):
 
 def entries(home, release):
     return {
-        home / directory / ("pstack-" + skill.parent.name) / "SKILL.md": skill
+        home / directory / ("pstack-" + skill.parent.name) / filename: skill.with_name(filename)
         for provider, (directory, _) in PROVIDERS.items()
         for skill in (release / provider / "skills").glob("*/SKILL.md")
+        for filename in ENTRY_FILES
     }
 
 
@@ -127,9 +153,10 @@ def publish(home, release):
             shutil.copyfile(skill, tmp)
             tmp.replace(path)
     for directory, _ in PROVIDERS.values():
-        for path in (home / directory).glob("pstack-*/SKILL.md"):
-            if path not in wanted and owned(path):
-                path.unlink()
+        for filename in ENTRY_FILES:
+            for path in (home / directory).glob(f"pstack-*/{filename}"):
+                if path not in wanted and owned(path):
+                    path.unlink()
 
 
 def verify(home, state):
@@ -161,6 +188,8 @@ def deploy(home, windows, source=None, check=False):
                 "create-skill.md",
                 "package.json",
                 "bun.lock",
+                "LICENSE",
+                *sorted((HERE / "LICENSES").glob("*.txt")),
             )
         )
     ).hexdigest()

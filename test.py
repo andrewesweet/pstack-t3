@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from install import BASE, LOCK, PROVIDERS, deploy, run
+from build import HERE, KIT, NOTICE
+from install import BASE, LOCK, PROVIDERS, check_package, deploy, run
 
 source = Path(sys.argv[1]).resolve()
 with TemporaryDirectory() as tmp:
@@ -24,6 +25,14 @@ with TemporaryDirectory() as tmp:
     release = base / json.loads(before)["release"]
     for provider, (directory, _) in PROVIDERS.items():
         root = release / provider
+        for skill in (root / "skills").glob("*/SKILL.md"):
+            name = skill.parent.name
+            notice = (home / directory / f"pstack-{name}" / NOTICE).read_bytes()
+            assert (HERE / "LICENSE").read_bytes() in notice
+            for plugin in ("pstack", "cursor-team-kit"):
+                expected = plugin == ("cursor-team-kit" if name in KIT else "pstack")
+                original_text = (source / plugin / "LICENSE").read_bytes()
+                assert (original_text in notice) == (name != "create-skill" and expected)
         for name in (
             "poteto-mode",
             "statechart",
@@ -79,3 +88,39 @@ with TemporaryDirectory() as tmp:
     entry.unlink()
     deploy(home, None, source)
     deploy(home, None, check=True)
+    personal = entry.with_name(NOTICE)
+    personal.write_text("personal notice")
+    try:
+        deploy(home, None, source)
+        raise AssertionError("Overwrote a personal notice")
+    except ValueError as err:
+        assert "overwrite" in str(err)
+    assert personal.read_text() == "personal notice"
+
+    modules = home / "fixture/node_modules"
+    package = modules / "pele"
+    package.mkdir(parents=True)
+    manifest = package / "package.json"
+    manifest.write_text('{"name":"pele","license":"MIT"}')
+    license_file = package / "LICENSE"
+    approved = (HERE / "LICENSES/pele.txt").read_bytes()
+    license_file.write_bytes(approved)
+    check_package(modules, "pele")
+    for path, data in (
+        (license_file, approved.split(b"---")[0]),
+        (manifest, b'{"name":"pele","license":"UNLICENSED"}'),
+        (package / "NOTICE", b"new credit"),
+        (modules / "new/package.json", b"{}"),
+    ):
+        saved = path.read_bytes() if path.exists() else None
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        try:
+            check_package(modules, "pele")
+            raise AssertionError(f"Accepted unreviewed change to {path}")
+        except ValueError as err:
+            assert "Review" in str(err)
+        if saved is None:
+            path.unlink()
+        else:
+            path.write_bytes(saved)

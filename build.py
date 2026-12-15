@@ -19,6 +19,8 @@ PROVIDERS = {
     ),
 }
 KIT = {"deslop", "control-ui", "control-cli"}
+MARK = "<!-- pstack-t3 managed -->"
+NOTICE = "LICENSE.pstack-t3"
 
 
 def split(text):
@@ -60,13 +62,14 @@ def compile_tree(source, tree, provider, root, windows=""):
         shutil.copytree(source / "cursor-team-kit/skills" / name, skills / name)
     (skills / "create-skill").mkdir()
     shutil.copyfile(HERE / "create-skill.md", skills / "create-skill/SKILL.md")
+    shutil.copyfile(HERE / "LICENSE", tree / "LICENSE")
     for plugin in ("pstack", "cursor-team-kit"):
         shutil.copyfile(source / plugin / "LICENSE", tree / f"LICENSE.{plugin}")
     names = {p.parent.name for p in skills.glob("*/SKILL.md")}
     command = re.compile(r"(?<![\w./:-])/(" + "|".join(sorted(names)) + r")(?![\w/-])")
     directory, tools = PROVIDERS[provider]
     intro = (
-        f"<!-- pstack-t3 managed -->\nT3 Code ({provider}). Use available native tools ({tools}). Follow the session's "
+        f"{MARK}\nT3 Code ({provider}). Use available native tools ({tools}). Follow the session's "
         "orchestration and permission rules. Resolve bundled skills by reading "
         f"`{root}/skills/<name>/SKILL.md` with the original unprefixed name. "
         f"Resolve this skill's relative files under `{root}/skills/NAME/`. "
@@ -132,4 +135,12 @@ def compile_tree(source, tree, provider, root, windows=""):
     )
     audit.write_text(script)
     check(tree, root)
+    adapter = f"{MARK}\n\npstack-t3\n\n".encode() + (tree / "LICENSE").read_bytes()
+    for name in names:
+        notice = adapter
+        if name != "create-skill":
+            plugin = "cursor-team-kit" if name in KIT else "pstack"
+            notice += f"\nAdapted from cursor/plugins/{plugin}\n\n".encode()
+            notice += (tree / f"LICENSE.{plugin}").read_bytes()
+        (skills / name / NOTICE).write_bytes(notice)
     return sorted(names)
